@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\DistributedVault.Core\DistributedVault.Core.csproj" />
+  </ItemGroup>
+</Project>

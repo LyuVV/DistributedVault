@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/DistributedVault.Cli/DistributedVault.Cli.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/DistributedVault.Core/DistributedVault.Core.csproj" />
+    <Project Path="src/DistributedVault.Encryption/DistributedVault.Encryption.csproj" />
+    <Project Path="src/DistributedVault.Engine/DistributedVault.Engine.csproj" />
+    <Project Path="src/DistributedVault.Providers.GitHub/DistributedVault.Providers.GitHub.csproj" />
+    <Project Path="src/DistributedVault.Providers.GoogleDrive/DistributedVault.Providers.GoogleDrive.csproj" />
+    <Project Path="src/DistributedVault.Providers.InMemory/DistributedVault.Providers.InMemory.csproj" />
+    <Project Path="src/DistributedVault.Providers.LocalFileSystem/DistributedVault.Providers.LocalFileSystem.csproj" />
+    <Project Path="src/DistributedVault.Providers.Yandex/DistributedVault.Providers.Yandex.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DistributedVault.UnitTests/DistributedVault.UnitTests.csproj" />
+  </Folder>
+</Solution>
