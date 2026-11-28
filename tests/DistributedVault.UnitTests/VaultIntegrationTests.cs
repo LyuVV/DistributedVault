@@ -39,6 +39,58 @@ public sealed class VaultIntegrationTests
     }
 
     [Fact]
+    public async Task LargeFileIsSplitUsingTheSmallestProviderChunkSize()
+    {
+        var directory = TestDirectory.Create();
+        var chunkSizes = new Dictionary<string, long>
+        {
+            ["p0"] = 64L * 1024,
+            ["p1"] = 128L * 1024,
+            ["p2"] = 256L * 1024
+        };
+        await using var fixture = await VaultFixture.CreateAsync(
+            directory, copies: 3, providerChunkSizes: chunkSizes);
+
+        var payload = new byte[200 * 1024];
+        Random.Shared.NextBytes(payload);
+        await using (var source = new MemoryStream(payload))
+            await fixture.Vault.WriteFileAsync("large.bin", source);
+
+        await using var restored = await fixture.Vault.OpenReadAsync("large.bin");
+        using var buffer = new MemoryStream();
+        await restored.CopyToAsync(buffer);
+        Assert.Equal(payload, buffer.ToArray());
+
+        var prefix = ObjectPrefix.From("v1/test-vault/data/");
+        foreach (var provider in fixture.Providers)
+        {
+            var count = 0;
+            await foreach (var _ in provider.ListAsync(prefix))
+                count++;
+            Assert.Equal(4, count);
+        }
+    }
+
+    [Fact]
+    public async Task SmallFileStillUsesOneContainer()
+    {
+        var directory = TestDirectory.Create();
+        await using var fixture = await VaultFixture.CreateAsync(directory, copies: 3);
+
+        await using var source = new MemoryStream("tiny"u8.ToArray());
+        await fixture.Vault.WriteFileAsync("tiny.txt", source);
+
+        var prefix = ObjectPrefix.From("v1/test-vault/data/");
+        foreach (var provider in fixture.Providers)
+        {
+            var count = 0;
+            await foreach (var _ in provider.ListAsync(prefix))
+                count++;
+            Assert.Equal(1, count);
+        }
+    }
+
+    [Fact]
     public async Task FlushDrainsPendingAsyncWrites()
     {
         var directory = TestDirectory.Create();

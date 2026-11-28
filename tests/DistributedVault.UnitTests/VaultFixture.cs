@@ -27,7 +27,8 @@ internal sealed class VaultFixture : IAsyncDisposable
         int copies = 3,
         string nodeId = "node-a",
         WritePolicy policy = WritePolicy.All,
-        InMemoryStorageProvider[]? providers = null)
+        InMemoryStorageProvider[]? providers = null,
+        Dictionary<string, long>? providerChunkSizes = null)
     {
         Environment.SetEnvironmentVariable(
             "DV_VAULT_KEY", Convert.ToBase64String(Enumerable.Repeat((byte)7, 32).ToArray()));
@@ -51,7 +52,14 @@ internal sealed class VaultFixture : IAsyncDisposable
                     options.WritePolicy = policy;
                     options.SyncInterval = TimeSpan.FromHours(1);
                     options.RepairInterval = TimeSpan.FromHours(1);
-                    options.Providers = providers.Select(p => new ProviderDefinition { Id = p.Id }).ToList();
+                    options.Providers = providers.Select(p =>
+                    {
+                        var definition = new ProviderDefinition { Id = p.Id };
+                        if (providerChunkSizes is not null &&
+                            providerChunkSizes.TryGetValue(p.Id, out var chunkSize))
+                            definition.Settings["MaxChunkSize"] = chunkSize.ToString();
+                        return definition;
+                    }).ToList();
                 });
                 foreach (var provider in providers)
                     services.AddSingleton<IStorageProvider>(provider);

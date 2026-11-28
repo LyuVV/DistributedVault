@@ -17,6 +17,7 @@ internal sealed class Vault : IVault
     private readonly PendingReplicationStore _outbox;
     private readonly OutboxProcessor _outboxProcessor;
     private readonly ReplicationPlanner _planner;
+    private readonly ChunkSizePolicy _chunkSizePolicy;
     private readonly ProviderRegistry _registry;
     private readonly ReplicationExecutor _executor;
     private readonly ObjectKeyFactory _keys;
@@ -37,6 +38,7 @@ internal sealed class Vault : IVault
         PendingReplicationStore outbox,
         OutboxProcessor outboxProcessor,
         ReplicationPlanner planner,
+        ChunkSizePolicy chunkSizePolicy,
         ProviderRegistry registry,
         ReplicationExecutor executor,
         ObjectKeyFactory keys,
@@ -57,6 +59,7 @@ internal sealed class Vault : IVault
         _outbox = outbox;
         _outboxProcessor = outboxProcessor;
         _planner = planner;
+        _chunkSizePolicy = chunkSizePolicy;
         _registry = registry;
         _executor = executor;
         _keys = keys;
@@ -93,7 +96,16 @@ internal sealed class Vault : IVault
     {
         var normalized = VaultPath.Normalize(path);
         var policy = options?.Policy ?? _options.WritePolicy;
-        var staged = await StageDataAsync(content, ct);
+        var staged = await StageDataAsync(content, _chunkSizePolicy.GetChunkSize(), ct);
+
+        var chunks = staged.Chunks
+            .Select(c => new FileChunk
+            {
+                Hash = c.Hash,
+                CipherSize = c.CipherSize,
+                PlainSize = c.PlainSize
+            })
+            .ToList();
 
         var commitId = new CommitId(_clock.Next(), _nodeId);
         var commit = new Commit
@@ -108,7 +120,8 @@ internal sealed class Vault : IVault
                     Kind = ChangeKind.Upsert,
                     Entry = new FileEntry
                     {
-                        ContainerHash = staged.Hash,
+                        ContainerHash = chunks[0].Hash,
+                        Chunks = chunks,
                         Size = staged.Size,
                         PlainSha256 = staged.PlainHash,
                         Version = commitId.ToKeyPart()
@@ -117,7 +130,7 @@ internal sealed class Vault : IVault
             ]
         };
 
-        await PublishAsync(commit, _keys.Data(staged.Hash), staged.Path, policy, ct);
+        await PublishAsync(commit, staged.Chunks, policy, ct);
         Changed?.Invoke(this, new VaultChangedEventArgs(normalized, _time.UtcNow));
     }
 
@@ -135,7 +148,7 @@ internal sealed class Vault : IVault
             Changes = [new Change { Path = normalized, Kind = ChangeKind.Delete }]
         };
 
-        await PublishAsync(commit, default, string.Empty, options?.Policy ?? _options.WritePolicy, ct);
+        await PublishAsync(commit, [], options?.Policy ?? _options.WritePolicy, ct);
         Changed?.Invoke(this, new VaultChangedEventArgs(normalized, _time.UtcNow));
     }
 
@@ -158,7 +171,7 @@ internal sealed class Vault : IVault
             ]
         };
 
-        await PublishAsync(commit, default, string.Empty, _options.WritePolicy, ct);
+        await PublishAsync(commit, [], _options.WritePolicy, ct);
         Changed?.Invoke(this, new VaultChangedEventArgs(normalized, _time.UtcNow));
     }
 
@@ -216,38 +229,40 @@ internal sealed class Vault : IVault
 
     private async Task PublishAsync(
         Commit commit,
-        ObjectKey dataKey,
-        string dataPath,
+        IReadOnlyList<StagedChunk> staged,
         WritePolicy policy,
         CancellationToken ct)
     {
         var commitPath = await StageCommitAsync(commit, ct);
-        var targets = string.IsNullOrEmpty(dataKey.Value)
-            ? _planner.Select(_keys.Commit(commit.Id))
-            : _planner.Select(dataKey);
+        var commitKey = _keys.Commit(commit.Id);
+        var commitTargets = _planner.Select(commitKey);
+        var firstKey = staged.Count > 0 ? _keys.Data(staged[0].Hash) : default;
 
-        var writes = targets.SelectMany(target => new[]
+        var dataWrites = staged.SelectMany(chunk =>
         {
-            new PendingWrite
+            var key = _keys.Data(chunk.Hash);
+            return _planner.Select(key).Select(target => new PendingWrite
             {
                 GroupId = commit.Id,
                 Kind = PendingKind.Data,
                 ProviderId = target,
-                Key = dataKey.Value,
-                SourcePath = dataPath,
-                DataKey = dataKey.Value
-            },
-            new PendingWrite
-            {
-                GroupId = commit.Id,
-                Kind = PendingKind.Commit,
-                ProviderId = target,
-                Key = _keys.Commit(commit.Id).Value,
-                SourcePath = commitPath,
-                DataKey = dataKey.Value
-            }
-        }).Where(w => w.Kind == PendingKind.Commit || !string.IsNullOrEmpty(w.Key)).ToArray();
+                Key = key.Value,
+                SourcePath = chunk.Path,
+                DataKey = key.Value
+            });
+        }).ToArray();
 
+        var commitWrites = commitTargets.Select(target => new PendingWrite
+        {
+            GroupId = commit.Id,
+            Kind = PendingKind.Commit,
+            ProviderId = target,
+            Key = commitKey.Value,
+            SourcePath = commitPath,
+            DataKey = firstKey.Value
+        }).ToArray();
+
+        var writes = dataWrites.Concat(commitWrites).ToArray();
         await _outbox.AddRangeAsync(writes, ct);
 
         await _stateGate.WaitAsync(ct);
@@ -262,7 +277,7 @@ internal sealed class Vault : IVault
         }
 
         if (policy != WritePolicy.Async)
-            await ExecuteInlineAsync(writes, targets.Count, policy, ct);
+            await ExecuteInlineAsync(writes, commitTargets.Count, policy, ct);
     }
 
     private async Task ExecuteInlineAsync(
@@ -324,8 +339,9 @@ internal sealed class Vault : IVault
         return successes;
     }
 
-    private async Task<(string Hash, string PlainHash, long Size, string Path)> StageDataAsync(
+    private async Task<StagedFile> StageDataAsync(
         Stream content,
+        long chunkSize,
         CancellationToken ct)
     {
         var staging = Path.GetFullPath(_options.StagingPath);
@@ -340,36 +356,91 @@ internal sealed class Vault : IVault
             await using (var plain = new FileStream(plainPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
                 await content.CopyToAsync(plain, ct);
 
-            var fileInfo = new FileInfo(plainPath);
+            var size = new FileInfo(plainPath).Length;
             var plainHash = Convert.ToHexString(await ComputeHashAsync(plainPath, ct));
+            var chunks = new List<StagedChunk>();
+            var buffer = new byte[chunkSize];
 
-            var temporary = Path.Combine(dataDir, "tmp-" + Guid.NewGuid().ToString("N"));
-            try
+            await using var source = new FileStream(plainPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+            var offset = 0L;
+            while (offset < size)
             {
-                await using (var source = new FileStream(plainPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true))
-                await using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
-                    await _encryption.EncryptAsync(source, destination, ct);
+                ct.ThrowIfCancellationRequested();
+                var count = await ReadExactlyUpToAsync(source, buffer, (int)Math.Min(chunkSize, size - offset), ct);
+                if (count == 0)
+                    break;
 
-                var hash = Convert.ToHexString(await ComputeHashAsync(temporary, ct));
-                var finalPath = Path.Combine(dataDir, hash);
-                if (!File.Exists(finalPath))
-                    File.Move(temporary, finalPath, overwrite: true);
-                else
-                    File.Delete(temporary);
+                var temporary = Path.Combine(dataDir, "tmp-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    await using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+                    using (var plainChunk = new MemoryStream(buffer, 0, count, writable: false))
+                        await _encryption.EncryptAsync(plainChunk, destination, ct);
 
-                return (hash, plainHash, fileInfo.Length, finalPath);
+                    var cipherSize = new FileInfo(temporary).Length;
+                    var hash = Convert.ToHexString(await ComputeHashAsync(temporary, ct));
+                    var finalPath = Path.Combine(dataDir, hash);
+                    if (!File.Exists(finalPath))
+                        File.Move(temporary, finalPath, overwrite: true);
+                    else
+                        File.Delete(temporary);
+
+                    chunks.Add(new StagedChunk(hash, cipherSize, count, finalPath));
+                }
+                finally
+                {
+                    if (File.Exists(temporary))
+                        File.Delete(temporary);
+                }
+
+                offset += count;
             }
-            finally
+
+            if (chunks.Count == 0)
             {
-                if (File.Exists(temporary))
-                    File.Delete(temporary);
+                // Empty files still need one (empty) encrypted container.
+                var temporary = Path.Combine(dataDir, "tmp-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    await using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+                        await _encryption.EncryptAsync(new MemoryStream(), destination, ct);
+                    var cipherSize = new FileInfo(temporary).Length;
+                    var hash = Convert.ToHexString(await ComputeHashAsync(temporary, ct));
+                    var finalPath = Path.Combine(dataDir, hash);
+                    if (!File.Exists(finalPath))
+                        File.Move(temporary, finalPath, overwrite: true);
+                    else
+                        File.Delete(temporary);
+                    chunks.Add(new StagedChunk(hash, cipherSize, 0, finalPath));
+                }
+                finally
+                {
+                    if (File.Exists(temporary))
+                        File.Delete(temporary);
+                }
             }
+
+            return new StagedFile(chunks, plainHash, size);
         }
         finally
         {
             if (File.Exists(plainPath))
                 File.Delete(plainPath);
         }
+    }
+
+    private static async Task<int> ReadExactlyUpToAsync(
+        Stream stream, byte[] buffer, int count, CancellationToken ct)
+    {
+        var total = 0;
+        while (total < count)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(total, count - total), ct);
+            if (read == 0)
+                break;
+            total += read;
+        }
+        return total;
     }
 
     private async Task<string> StageCommitAsync(Commit commit, CancellationToken ct)
@@ -394,4 +465,11 @@ internal sealed class Vault : IVault
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
         return await SHA256.HashDataAsync(stream, ct);
     }
+
+    private sealed record StagedChunk(string Hash, long CipherSize, long PlainSize, string Path);
+
+    private sealed record StagedFile(
+        IReadOnlyList<StagedChunk> Chunks,
+        string PlainHash,
+        long Size);
 }

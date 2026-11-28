@@ -43,7 +43,9 @@ internal sealed class RepairService
     {
         var dataKeys = _state.Entries.Values
             .Where(e => !e.IsDeleted && !e.IsDirectory)
-            .Select(e => _keys.Data(e.ContainerHash))
+            .SelectMany(e => e.Chunks is { Count: > 0 }
+                ? e.Chunks.Select(c => _keys.Data(c.Hash))
+                : [_keys.Data(e.ContainerHash)])
             .DistinctBy(k => k.Value)
             .ToArray();
         var commitKeys = _state.KnownCommits.Select(_keys.Commit).DistinctBy(k => k.Value).ToArray();

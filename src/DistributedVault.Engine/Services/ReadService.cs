@@ -42,26 +42,38 @@ internal sealed class ReadService
         if (entry.IsDirectory)
             throw new UnauthorizedAccessException($" '{path}' is a directory.");
 
-        var key = _keys.Data(entry.ContainerHash);
         var candidates = _registry.Healthy
             .OrderBy(p => Array.IndexOf(_preferredProviders.ToArray(), p.Id))
             .ToArray();
 
-        var data = await _reader.ReadFirstAsync(key, candidates, async (bytes, token) =>
-        {
-            var hash = Convert.ToHexString(SHA256.HashData(bytes));
-            if (string.Equals(hash, entry.ContainerHash, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            _diagnostics.ReportIssue(new VaultIssue(
-                _time.UtcNow, "IntegrityFailure", $"Replica of '{path}' has an unexpected checksum.", key.Value));
-            return false;
-        }, ct) ?? throw new IOException($"No valid replica of '{path}' is currently available.");
+        var chunks = entry.Chunks is { Count: > 0 }
+            ? entry.Chunks
+            : [new FileChunk { Hash = entry.ContainerHash, PlainSize = entry.Size }];
 
         var result = new MemoryStream();
-        using var cipher = new MemoryStream(data);
-        await _encryption.DecryptAsync(cipher, result, ct);
-        result.Position = 0;
+        foreach (var chunk in chunks)
+        {
+            ct.ThrowIfCancellationRequested();
+            var key = _keys.Data(chunk.Hash);
+            var data = await _reader.ReadFirstAsync(key, candidates, (bytes, _) =>
+            {
+                var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                if (string.Equals(hash, chunk.Hash, StringComparison.OrdinalIgnoreCase))
+                    return Task.FromResult(true);
+
+                _diagnostics.ReportIssue(new VaultIssue(
+                    _time.UtcNow, "IntegrityFailure", $"Replica of '{path}' has an unexpected checksum.", key.Value));
+                return Task.FromResult(false);
+            }, ct) ?? throw new IOException($"No valid replica of chunk {chunk.Hash} of '{path}' is available.");
+
+            using var cipher = new MemoryStream(data);
+            var plain = new MemoryStream();
+            await _encryption.DecryptAsync(cipher, plain, ct);
+            if (plain.Length != chunk.PlainSize)
+                throw new InvalidDataException($"Chunk {chunk.Hash} of '{path}' has an unexpected length.");
+            plain.Position = 0;
+            await plain.CopyToAsync(result, ct);
+        }
 
         var plainHash = Convert.ToHexString(SHA256.HashData(result.ToArray()));
         if (!string.Equals(plainHash, entry.PlainSha256, StringComparison.OrdinalIgnoreCase))

@@ -64,6 +64,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ProviderHealthTracker>();
         services.AddSingleton<ProviderRegistry>();
         services.AddSingleton<ReplicationPlanner>();
+        services.AddSingleton<ChunkSizePolicy>();
         services.AddSingleton<ObjectKeyFactory>();
         services.AddSingleton<RaceReader>();
         services.AddSingleton<ReplicationExecutor>();

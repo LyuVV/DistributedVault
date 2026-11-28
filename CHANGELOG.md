@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-27
+
+### Added
+- File chunking. Each chunk is an independently encrypted, content-addressed container.
+- Per-provider `Settings.MaxChunkSize` (bytes) plus global `DefaultChunkSize`; the effective
+  chunk size is the smallest configured value, clamped to 64 KiB–64 MiB.
+- Commit entries now carry the ordered chunk list; old single-container entries remain readable.
+- A commit is published only after **every** chunk is acknowledged by at least one replica.
+
 ## [0.2.2] - 2026-11-27
 
 ### Added

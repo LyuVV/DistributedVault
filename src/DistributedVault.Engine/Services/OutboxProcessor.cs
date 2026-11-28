@@ -42,7 +42,7 @@ internal sealed class OutboxProcessor
         {
             ct.ThrowIfCancellationRequested();
 
-            if (item.Kind == PendingKind.Commit && !await IsDataAcknowledgedAsync(item, ct))
+            if (item.Kind == PendingKind.Commit && !await IsDataReadyAsync(item.GroupId, ct))
                 continue;
 
             try
@@ -80,29 +80,38 @@ internal sealed class OutboxProcessor
         }
     }
 
-    private async Task<bool> IsDataAcknowledgedAsync(PendingWrite item, CancellationToken ct)
+    /// <summary>A commit is published only when every one of its chunks exists somewhere.</summary>
+    private async Task<bool> IsDataReadyAsync(string groupId, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(item.DataKey))
-            return true;
-
-        var key = ObjectKey.From(item.DataKey);
-        foreach (var providerId in _planner.Select(key))
+        foreach (var pending in _outbox.PendingData(groupId))
         {
-            if (!_registry.TryGet(providerId, out var provider))
-                continue;
-            try
+            var key = ObjectKey.From(pending.Key);
+            var acknowledged = false;
+            foreach (var providerId in _planner.Select(key))
             {
-                if (await provider.ExistsAsync(key, ct))
-                    return true;
+                if (!_registry.TryGet(providerId, out var provider))
+                    continue;
+                try
+                {
+                    if (await provider.ExistsAsync(key, ct))
+                    {
+                        acknowledged = true;
+                        break;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _registry.Report(providerId, false);
+                    _diagnostics.ReportIssue(new VaultIssue(
+                        _time.UtcNow, "AckCheckFailed",
+                        $"Cannot check {key.Value} on {providerId}: {ex.Message}", key.Value));
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _registry.Report(providerId, false);
-                _diagnostics.ReportIssue(new VaultIssue(
-                    _time.UtcNow, "AckCheckFailed", $"Cannot check {key.Value} on {providerId}: {ex.Message}", key.Value));
-            }
+
+            if (!acknowledged)
+                return false;
         }
-        return false;
+        return true;
     }
 
     private void CleanupStaging(PendingWrite item)

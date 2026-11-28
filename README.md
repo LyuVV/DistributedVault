@@ -51,6 +51,7 @@ The sample CLI registers the GitHub provider automatically once `Settings.Owner`
     "WritePolicy": "Async",
     "SyncInterval": "00:00:30",
     "RepairInterval": "00:05:00",
+    "DefaultChunkSize": 8388608,
     "Providers": [
       { "Id": "yandex", "Root": "/DistributedVault" },
       { "Id": "gdrive", "Root": "" },
@@ -60,7 +61,8 @@ The sample CLI registers the GitHub provider automatically once `Settings.Owner`
         "Settings": {
           "Owner": "my-user",
           "Repo": "my-vault-repo",
-          "Branch": "main"
+          "Branch": "main",
+          "MaxChunkSize": 8388608
         }
       }
     ]
@@ -71,6 +73,11 @@ The sample CLI registers the GitHub provider automatically once `Settings.Owner`
   }
 }
 ```
+
+`Settings.MaxChunkSize` is the maximum container size a provider accepts, in bytes. The effective
+chunk size for a write is the **smallest** value among all configured providers (falling back to
+`DefaultChunkSize`), so every replica can store every chunk. Values are clamped to 64 KiB–64 MiB.
+Files smaller than the effective chunk size still use a single container.
 
 Secrets are read only from environment variables:
 

@@ -93,6 +93,14 @@ internal sealed class PendingReplicationStore
             return _items.Any(x => x.GroupId == groupId);
     }
 
+    public IReadOnlyList<PendingWrite> PendingData(string groupId)
+    {
+        lock (_items)
+            return _items
+                .Where(x => x.GroupId == groupId && x.Kind == PendingKind.Data)
+                .ToArray();
+    }
+
     public bool HasDue(DateTimeOffset now)
     {
         lock (_items)

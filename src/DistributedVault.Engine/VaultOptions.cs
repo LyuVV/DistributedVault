@@ -31,6 +31,9 @@ public sealed class VaultOptions
 
     public string StagingPath { get; set; } = Path.Combine(".vault", "staging");
 
+    /// <summary>Fallback chunk size in bytes when a provider does not define MaxChunkSize.</summary>
+    public long DefaultChunkSize { get; set; } = 8L * 1024 * 1024;
+
     public int Copies { get; set; } = 3;
 
     public bool DistinctProviders { get; set; } = true;

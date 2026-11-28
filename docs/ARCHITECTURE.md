@@ -11,11 +11,16 @@
 ## Object layout
 
 ```
-v1/{vaultId}/data/{sha256(ciphertext)}        # one encrypted blob per file version
+v1/{vaultId}/data/{sha256(ciphertext)}        # one encrypted blob per chunk
 v1/{vaultId}/commits/{clock:D12}-{base64url(nodeId)}
 ```
 
-Both keys and file names are opaque. Provider roots are configurable.
+Both keys and file names are opaque. Provider roots are configurable. A file is split into
+chunks; the commit entry stores the ordered chunk list (hash, ciphertext size, plaintext size).
+The effective chunk size is the smallest `Settings.MaxChunkSize` among all configured providers,
+clamped to 64 KiB–64 MiB, with `DefaultChunkSize` as fallback. This guarantees that every replica
+can store every chunk. Files that fit into one chunk use the original single-container layout,
+and older entries without a chunk list are still readable.
 
 ### Data container format
 
@@ -101,8 +106,8 @@ S3 is intentionally not implemented in phase 1.
 
 ## Known phase-1 limitations
 
-- One container per file version; large files are held in memory during read and require a
-  provider with sufficient `MaxObjectSize`. Chunking/deduplication is planned for phase 2.
+- Chunked files are assembled in memory on read; deduplication across different files is not
+  implemented (identical chunks of the same file are stored once).
 - Deletes are not renamed/moved as atomic operations; a rename is a delete plus an upsert.
 - Garbage collection of commits relies on the retention window; nodes offline longer than
   `OrphanRetention` should be re-seeded rather than trusted for GC decisions.
