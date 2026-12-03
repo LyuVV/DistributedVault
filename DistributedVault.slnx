@@ -11,6 +11,7 @@
     <Project Path="src/DistributedVault.Providers.InMemory/DistributedVault.Providers.InMemory.csproj" />
     <Project Path="src/DistributedVault.Providers.LocalFileSystem/DistributedVault.Providers.LocalFileSystem.csproj" />
     <Project Path="src/DistributedVault.Providers.Yandex/DistributedVault.Providers.Yandex.csproj" />
+    <Project Path="src/DistributedVault/DistributedVault.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DistributedVault.UnitTests/DistributedVault.UnitTests.csproj" />

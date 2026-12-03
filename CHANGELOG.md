@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- NuGet packaging: MIT `LICENSE`, package metadata, SourceLink, symbol packages and README.
+- Meta-package `DistributedVault` with all production providers as dependencies.
+- GitHub Actions workflow that builds, tests, packs and pushes on `v*` tags.
+
+### Changed
+- `PendingWrite` / `PendingKind` are now internal.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

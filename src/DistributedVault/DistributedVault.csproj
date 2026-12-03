@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Meta-package for DistributedVault: engine, encryption and all production providers.</Description>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>false</SuppressDependenciesWhenPacking>
+    <IncludeSymbols>false</IncludeSymbols>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DistributedVault.Core\DistributedVault.Core.csproj" />
+    <ProjectReference Include="..\DistributedVault.Encryption\DistributedVault.Encryption.csproj" />
+    <ProjectReference Include="..\DistributedVault.Engine\DistributedVault.Engine.csproj" />
+    <ProjectReference Include="..\DistributedVault.Providers.LocalFileSystem\DistributedVault.Providers.LocalFileSystem.csproj" />
+    <ProjectReference Include="..\DistributedVault.Providers.Yandex\DistributedVault.Providers.Yandex.csproj" />
+    <ProjectReference Include="..\DistributedVault.Providers.GoogleDrive\DistributedVault.Providers.GoogleDrive.csproj" />
+    <ProjectReference Include="..\DistributedVault.Providers.GitHub\DistributedVault.Providers.GitHub.csproj" />
+  </ItemGroup>
+</Project>

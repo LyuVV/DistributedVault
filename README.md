@@ -1,5 +1,7 @@
 # DistributedVault
 
+![DistributedVault](icon.png)
+
 A client-side .NET 10 library for distributed storage of files and folders across multiple cloud
 providers. All data is encrypted locally; providers only see opaque ciphertext blobs.
 
@@ -25,9 +27,28 @@ S3 support is intentionally not implemented yet.
 | `DistributedVault.Providers.GitHub` | GitHub repository provider (Contents API) |
 | `DistributedVault.Cli` | Sample command line application |
 
+## Installation
+
+```bash
+dotnet add package DistributedVault
+```
+
+The meta-package brings the engine, encryption and all production providers. Individual packages
+(`DistributedVault.Core`, `DistributedVault.Encryption`, `DistributedVault.Engine`,
+`DistributedVault.Providers.LocalFileSystem`, `DistributedVault.Providers.Yandex`,
+`DistributedVault.Providers.GoogleDrive`, `DistributedVault.Providers.GitHub`) can be installed
+separately. `DistributedVault.Providers.InMemory` is intended for tests.
+
+Targets `net10.0` only.
+
 ## Usage
 
 ```csharp
+using DistributedVault.Engine;
+using DistributedVault.Providers.GitHub;
+using DistributedVault.Providers.GoogleDrive;
+using DistributedVault.Providers.Yandex;
+
 services.AddDistributedVault(configuration); // reads Vault:* and Encryption:* sections
 services.AddDistributedVaultProvider<YandexDiskStorageProvider>();
 services.AddDistributedVaultProvider<GoogleDriveStorageProvider>();
@@ -112,5 +133,13 @@ default). Use `--flush-timeout <seconds>` to change that.
 dotnet build DistributedVault.slnx
 dotnet test DistributedVault.slnx --collect:"XPlat Code Coverage"
 ```
+
+## Known limitations
+
+- `net10.0` only.
+- OAuth tokens are read from the environment; automatic token refresh is not implemented.
+  Provide your own `ICredentialStore` if you need refresh.
+- The `keyId` header is present, but key rotation is not implemented yet.
+- The outbox is a JSON file with a process-local lock; two processes sharing one node are unsafe.
 
 See `docs/ARCHITECTURE.md` for the full design and phase-1 limitations.

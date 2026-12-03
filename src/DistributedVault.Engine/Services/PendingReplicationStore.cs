@@ -3,13 +3,13 @@ using Microsoft.Extensions.Options;
 
 namespace DistributedVault.Engine.Services;
 
-public enum PendingKind
+internal enum PendingKind
 {
     Data = 0,
     Commit = 1
 }
 
-public sealed class PendingWrite
+internal sealed class PendingWrite
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string GroupId { get; set; } = string.Empty;

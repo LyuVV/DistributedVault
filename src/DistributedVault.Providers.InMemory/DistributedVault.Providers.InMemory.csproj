@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>In-memory storage provider for DistributedVault, with fault injection for tests.</Description>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\DistributedVault.Core\DistributedVault.Core.csproj" />
   </ItemGroup>

@@ -6,4 +6,30 @@
     <LangVersion>latest</LangVersion>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
+
+  <PropertyGroup>
+    <Version>0.3.0</Version>
+    <Authors>LyuVV</Authors>
+    <Company>LyuVV</Company>
+    <Copyright>Copyright (c) 2026 LyuVV</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/LyuVV/DistributedVault</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/LyuVV/DistributedVault.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>distributed;storage;replication;encryption;yandex;google-drive;github</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" />
+    <None Include="$(MSBuildThisFileDirectory)icon.png" Pack="true" PackagePath="\" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.404" PrivateAssets="all" />
+  </ItemGroup>
 </Project>

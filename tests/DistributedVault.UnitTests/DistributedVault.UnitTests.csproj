@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\DistributedVault.Core\DistributedVault.Core.csproj" />
     <ProjectReference Include="..\..\src\DistributedVault.Encryption\DistributedVault.Encryption.csproj" />

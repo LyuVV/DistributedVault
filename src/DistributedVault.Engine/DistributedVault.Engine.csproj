@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Replication engine for DistributedVault: sync, reads, writes and self-repair.</Description>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\DistributedVault.Core\DistributedVault.Core.csproj" />
     <ProjectReference Include="..\DistributedVault.Encryption\DistributedVault.Encryption.csproj" />

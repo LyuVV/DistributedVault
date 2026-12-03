@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Local file system storage provider for DistributedVault.</Description>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\DistributedVault.Core\DistributedVault.Core.csproj" />
   </ItemGroup>
