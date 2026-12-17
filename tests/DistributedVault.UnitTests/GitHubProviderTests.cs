@@ -14,7 +14,7 @@ public sealed class GitHubProviderTests
     {
         var handler = new FakeGitHubHandler();
         using var http = new HttpClient(handler);
-        var provider = new GitHubStorageProvider(http, new FakeSettings());
+        var provider = new GitHubStorageProvider(http, new FakeSettings(), new FakeTokenProvider());
         var key = ObjectKey.From("v1/vault/data/abc123");
         var payload = Encoding.UTF8.GetBytes("encrypted-content");
 
@@ -29,6 +29,15 @@ public sealed class GitHubProviderTests
 
         await provider.DeleteAsync(key);
         Assert.False(await provider.ExistsAsync(key));
+    }
+
+    private sealed class FakeTokenProvider : ITokenProvider
+    {
+        public ValueTask<string?> GetAccessTokenAsync(string providerId, CancellationToken ct = default) =>
+            ValueTask.FromResult<string?>("test-token");
+
+        public ValueTask InvalidateAsync(string providerId, CancellationToken ct = default) =>
+            ValueTask.CompletedTask;
     }
 
     private sealed class FakeSettings : IProviderSettings

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -10,11 +11,14 @@ public sealed class YandexDiskStorageProvider : IStorageProvider
     private const string Api = "https://cloud-api.yandex.net/v1/disk";
     private readonly HttpClient _http;
     private readonly IProviderSettings _settings;
+    private readonly ITokenProvider _tokens;
 
-    public YandexDiskStorageProvider(HttpClient httpClient, IProviderSettings settings)
+    public YandexDiskStorageProvider(
+        HttpClient httpClient, IProviderSettings settings, ITokenProvider tokens)
     {
         _http = httpClient;
         _settings = settings;
+        _tokens = tokens;
     }
 
     public string Id => "yandex";
@@ -29,7 +33,8 @@ public sealed class YandexDiskStorageProvider : IStorageProvider
         using var body = new StreamContent(content);
         body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         request.Content = body;
-        await EnsureSuccessAsync(request, ct);
+        using var response = await _http.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
     }
 
     public async Task GetAsync(ObjectKey key, Stream destination, CancellationToken ct = default)
@@ -45,10 +50,10 @@ public sealed class YandexDiskStorageProvider : IStorageProvider
     public async Task DeleteAsync(ObjectKey key, CancellationToken ct = default)
     {
         var url = $"{Api}/resources?path={Encode(BuildPath(key))}";
-        using var request = CreateRequest(HttpMethod.Delete, url);
-        using var response = await _http.SendAsync(request, ct);
-        if (response.StatusCode != System.Net.HttpStatusCode.NotFound)
-            response.EnsureSuccessStatusCode();
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(HttpMethod.Delete, url, tokenCt), ct);
+        if (response.StatusCode != HttpStatusCode.NotFound)
+            await EnsureSuccessAsync(response, ct);
     }
 
     public async IAsyncEnumerable<StoredObjectInfo> ListAsync(
@@ -67,11 +72,11 @@ public sealed class YandexDiskStorageProvider : IStorageProvider
     public async Task<bool> ExistsAsync(ObjectKey key, CancellationToken ct = default)
     {
         var url = $"{Api}/resources?path={Encode(BuildPath(key))}";
-        using var request = CreateRequest(HttpMethod.Get, url);
-        using var response = await _http.SendAsync(request, ct);
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(HttpMethod.Get, url, tokenCt), ct);
+        if (response.StatusCode == HttpStatusCode.NotFound)
             return false;
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         return true;
     }
 
@@ -83,9 +88,9 @@ public sealed class YandexDiskStorageProvider : IStorageProvider
         if (!string.IsNullOrEmpty(query))
             url += "&" + query;
 
-        using var request = CreateRequest(HttpMethod.Get, url);
-        using var response = await _http.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(HttpMethod.Get, url, tokenCt), ct);
+        await EnsureSuccessAsync(response, ct);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         return document.RootElement.GetProperty("href").GetString()
                ?? throw new InvalidDataException("Yandex.Disk did not return an href.");
@@ -101,11 +106,11 @@ public sealed class YandexDiskStorageProvider : IStorageProvider
         while (true)
         {
             var url = $"{Api}/resources?path={Encode(folder)}&limit=1000&offset={offset}";
-            using var request = CreateRequest(HttpMethod.Get, url);
-            using var response = await _http.SendAsync(request, ct);
-            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            using var response = await SendWithRetryAsync(
+                tokenCt => CreateRequestAsync(HttpMethod.Get, url, tokenCt), ct);
+            if (response.StatusCode == HttpStatusCode.NotFound)
                 yield break;
-            response.EnsureSuccessStatusCode();
+            await EnsureSuccessAsync(response, ct);
 
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             var root = document.RootElement;
@@ -146,19 +151,50 @@ public sealed class YandexDiskStorageProvider : IStorageProvider
         }
     }
 
-    private HttpRequestMessage CreateRequest(HttpMethod method, string url)
+    private async Task<HttpResponseMessage> SendWithRetryAsync(
+        Func<CancellationToken, Task<HttpRequestMessage>> requestFactory,
+        CancellationToken ct)
+    {
+        var response = await SendOnceAsync(requestFactory, ct);
+        if (response.StatusCode != HttpStatusCode.Unauthorized)
+            return response;
+
+        response.Dispose();
+        await _tokens.InvalidateAsync(Id, ct);
+        return await SendOnceAsync(requestFactory, ct);
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(
+        Func<CancellationToken, Task<HttpRequestMessage>> requestFactory,
+        CancellationToken ct)
+    {
+        using var request = await requestFactory(ct);
+        return await _http.SendAsync(request, ct);
+    }
+
+    private async Task<HttpRequestMessage> CreateRequestAsync(
+        HttpMethod method, string url, CancellationToken ct)
     {
         var request = new HttpRequestMessage(method, url);
-        var token = _settings.GetToken(Id);
+        var token = await _tokens.GetAccessTokenAsync(Id, ct);
         if (!string.IsNullOrWhiteSpace(token))
             request.Headers.TryAddWithoutValidation("Authorization", $"OAuth {token}");
         return request;
     }
 
-    private async Task EnsureSuccessAsync(HttpRequestMessage request, CancellationToken ct)
+    private async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
     {
-        using var response = await _http.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
+        if (response.IsSuccessStatusCode)
+            return;
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            await _tokens.InvalidateAsync(Id, ct);
+
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (body.Length > 500)
+            body = body[..500] + "...";
+        throw new HttpRequestException(
+            $"Yandex.Disk API returned {(int)response.StatusCode} ({response.StatusCode}): {body}");
     }
 
     private string BuildPath(ObjectKey key) => CombineRoot(key.Value.Split('/', StringSplitOptions.RemoveEmptyEntries));

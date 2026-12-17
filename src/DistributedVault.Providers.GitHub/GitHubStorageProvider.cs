@@ -18,12 +18,15 @@ public sealed class GitHubStorageProvider : IStorageProvider
 
     private readonly HttpClient _http;
     private readonly IProviderSettings _settings;
+    private readonly ITokenProvider _tokens;
     private string? _branch;
 
-    public GitHubStorageProvider(HttpClient httpClient, IProviderSettings settings)
+    public GitHubStorageProvider(
+        HttpClient httpClient, IProviderSettings settings, ITokenProvider tokens)
     {
         _http = httpClient;
         _settings = settings;
+        _tokens = tokens;
     }
 
     public string Id => "github";
@@ -57,20 +60,31 @@ public sealed class GitHubStorageProvider : IStorageProvider
         if (sha is not null)
             body["sha"] = sha;
 
-        using var request = CreateRequest(HttpMethod.Put, ContentsUrl(path, branch));
-        request.Content = JsonContent(body);
-        using var response = await _http.SendAsync(request, ct);
+        using var response = await SendWithRetryAsync(
+            async tokenCt =>
+            {
+                var request = await CreateRequestAsync(HttpMethod.Put, ContentsUrl(path, branch), tokenCt);
+                request.Content = JsonContent(body);
+                return request;
+            },
+            HttpCompletionOption.ResponseContentRead,
+            ct);
         await EnsureSuccessAsync(response, ct);
     }
 
     public async Task GetAsync(ObjectKey key, Stream destination, CancellationToken ct = default)
     {
         var branch = await GetBranchAsync(ct);
-        using var request = CreateRequest(HttpMethod.Get, ContentsUrl(BuildPath(key), branch));
-        request.Headers.Accept.Clear();
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.raw+json"));
-
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendWithRetryAsync(
+            async tokenCt =>
+            {
+                var request = await CreateRequestAsync(HttpMethod.Get, ContentsUrl(BuildPath(key), branch), tokenCt);
+                request.Headers.Accept.Clear();
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.raw+json"));
+                return request;
+            },
+            HttpCompletionOption.ResponseHeadersRead,
+            ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
             throw new FileNotFoundException("Object not found in GitHub.", key.Value);
         await EnsureSuccessAsync(response, ct);
@@ -99,9 +113,15 @@ public sealed class GitHubStorageProvider : IStorageProvider
             ["branch"] = branch
         };
 
-        using var request = CreateRequest(HttpMethod.Delete, ContentsUrl(path, branch));
-        request.Content = JsonContent(body);
-        using var response = await _http.SendAsync(request, ct);
+        using var response = await SendWithRetryAsync(
+            async tokenCt =>
+            {
+                var request = await CreateRequestAsync(HttpMethod.Delete, ContentsUrl(path, branch), tokenCt);
+                request.Content = JsonContent(body);
+                return request;
+            },
+            HttpCompletionOption.ResponseContentRead,
+            ct);
         if (response.StatusCode != HttpStatusCode.NotFound)
             await EnsureSuccessAsync(response, ct);
     }
@@ -133,8 +153,10 @@ public sealed class GitHubStorageProvider : IStorageProvider
         [EnumeratorCancellation] CancellationToken ct)
     {
         var branch = await GetBranchAsync(ct);
-        using var request = CreateRequest(HttpMethod.Get, ContentsUrl(directory, branch));
-        using var response = await _http.SendAsync(request, ct);
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(HttpMethod.Get, ContentsUrl(directory, branch), tokenCt),
+            HttpCompletionOption.ResponseContentRead,
+            ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
             yield break;
         await EnsureSuccessAsync(response, ct);
@@ -170,8 +192,10 @@ public sealed class GitHubStorageProvider : IStorageProvider
     private async Task<JsonDocument?> GetMetadataAsync(string path, CancellationToken ct)
     {
         var branch = await GetBranchAsync(ct);
-        using var request = CreateRequest(HttpMethod.Get, ContentsUrl(path, branch));
-        using var response = await _http.SendAsync(request, ct);
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(HttpMethod.Get, ContentsUrl(path, branch), tokenCt),
+            HttpCompletionOption.ResponseContentRead,
+            ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
             return null;
         await EnsureSuccessAsync(response, ct);
@@ -188,8 +212,11 @@ public sealed class GitHubStorageProvider : IStorageProvider
             return _branch = configured;
 
         var (owner, repo) = GetRepository();
-        using var request = CreateRequest(HttpMethod.Get, $"{Api}/repos/{Encode(owner)}/{Encode(repo)}");
-        using var response = await _http.SendAsync(request, ct);
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(
+                HttpMethod.Get, $"{Api}/repos/{Encode(owner)}/{Encode(repo)}", tokenCt),
+            HttpCompletionOption.ResponseContentRead,
+            ct);
         await EnsureSuccessAsync(response, ct);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var fromApi = document.RootElement.TryGetProperty("default_branch", out var node)
@@ -226,37 +253,49 @@ public sealed class GitHubStorageProvider : IStorageProvider
         return $"{Api}/repos/{Encode(owner)}/{Encode(repo)}/contents/{encodedPath}?ref={Encode(branch)}";
     }
 
-    private HttpRequestMessage CreateRequest(HttpMethod method, string url)
+    private async Task<HttpResponseMessage> SendWithRetryAsync(
+        Func<CancellationToken, Task<HttpRequestMessage>> requestFactory,
+        HttpCompletionOption completionOption,
+        CancellationToken ct)
+    {
+        var response = await SendOnceAsync(requestFactory, completionOption, ct);
+        if (response.StatusCode != HttpStatusCode.Unauthorized)
+            return response;
+
+        response.Dispose();
+        await _tokens.InvalidateAsync(Id, ct);
+        return await SendOnceAsync(requestFactory, completionOption, ct);
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(
+        Func<CancellationToken, Task<HttpRequestMessage>> requestFactory,
+        HttpCompletionOption completionOption,
+        CancellationToken ct)
+    {
+        using var request = await requestFactory(ct);
+        return await _http.SendAsync(request, completionOption, ct);
+    }
+
+    private async Task<HttpRequestMessage> CreateRequestAsync(
+        HttpMethod method, string url, CancellationToken ct)
     {
         var request = new HttpRequestMessage(method, url);
         request.Headers.TryAddWithoutValidation("User-Agent", "DistributedVault");
         request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
         request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
-        var token = Token();
-        if (token is not null)
+        var token = await _tokens.GetAccessTokenAsync(Id, ct);
+        if (!string.IsNullOrWhiteSpace(token))
             request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
         return request;
     }
 
-    private string? Token()
-    {
-        foreach (var candidate in new[]
-                 {
-                     _settings.GetToken(Id),
-                     Environment.GetEnvironmentVariable("GITHUB_TOKEN"),
-                     Environment.GetEnvironmentVariable("GH_TOKEN")
-                 })
-        {
-            if (!string.IsNullOrWhiteSpace(candidate))
-                return candidate;
-        }
-        return null;
-    }
-
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    private async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (response.IsSuccessStatusCode)
             return;
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            await _tokens.InvalidateAsync(Id, ct);
 
         var body = await response.Content.ReadAsStringAsync(ct);
         if (body.Length > 500)

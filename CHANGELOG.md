@@ -5,15 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-17
 
 ### Added
+- OAuth refresh tokens for Google Drive and Yandex.Disk via `ITokenProvider`, with in-memory
+  caching, expiry margin and automatic refresh on HTTP 401.
+- Provider requests retry once after HTTP 401 using a freshly refreshed token.
 - NuGet packaging: MIT `LICENSE`, package metadata, SourceLink, symbol packages and README.
 - Meta-package `DistributedVault` with all production providers as dependencies.
-- GitHub Actions workflow that builds, tests, packs and pushes on `v*` tags.
+- GitHub Actions workflow that builds, tests, packs and pushes on `v*` tags, after verifying the
+  tag matches the package version.
 
 ### Changed
-- `PendingWrite` / `PendingKind` are now internal.
+- **Breaking:** provider constructors now require `ITokenProvider`: `GoogleDriveStorageProvider`
+  no longer takes `IProviderSettings`, and `YandexDiskStorageProvider` /
+  `GitHubStorageProvider` take an additional `ITokenProvider` argument.
+- **Breaking:** `PendingWrite` / `PendingKind` are now internal.
+- Google Drive and Yandex.Disk HTTP errors now include the status code and a truncated response
+  body.
+- Invalid OAuth token responses now surface an `InvalidDataException`.
 
 ## [0.3.0] - 2026-11-27
 

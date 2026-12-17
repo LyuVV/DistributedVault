@@ -103,8 +103,29 @@ Files smaller than the effective chunk size still use a single container.
 Secrets are read only from environment variables:
 
 - `DV_VAULT_PASSPHRASE` + `DV_VAULT_SALT`, or a 32-byte base64 `DV_VAULT_KEY`
-- `DV_PROVIDER_<PROVIDERID>_TOKEN` (for example `DV_PROVIDER_YANDEX_TOKEN`, `DV_PROVIDER_GITHUB_TOKEN` — a PAT with repository write access)
+- `DV_PROVIDER_<PROVIDERID>_TOKEN` — a static token (for example `DV_PROVIDER_GITHUB_TOKEN`, a PAT with repository write access)
+- For automatic OAuth refresh: `DV_PROVIDER_GDRIVE_REFRESH_TOKEN` / `DV_PROVIDER_YANDEX_REFRESH_TOKEN`
+  plus `DV_PROVIDER_<ID>_CLIENT_ID` and `DV_PROVIDER_<ID>_CLIENT_SECRET`
 - `DV_NODE_ID` (optional; otherwise persisted next to the state file)
+
+When a refresh token is present, access tokens are obtained from the provider's OAuth endpoint,
+cached until shortly before expiry, and refreshed automatically when a provider request gets
+HTTP 401. The failed request is retried once with the new token; if the retry fails, the error is
+surfaced. Without a refresh token the static token is used unchanged. GitHub PATs do not support
+refresh and must be reissued manually.
+
+OAuth endpoints are built in for `gdrive` (`https://oauth2.googleapis.com/token`) and `yandex`
+(`https://oauth.yandex.ru/token`). Override them in configuration when needed:
+
+```json
+{
+  "RefreshTokens": {
+    "Providers": {
+      "gdrive": { "TokenEndpoint": "https://example.test/token" }
+    }
+  }
+}
+```
 
 Generate a valid master key with `DistributedVault.Cli.exe keygen`. `DV_VAULT_KEY` must be the
 base64 output of that command — putting a plain passphrase into it causes a configuration error
@@ -137,8 +158,9 @@ dotnet test DistributedVault.slnx --collect:"XPlat Code Coverage"
 ## Known limitations
 
 - `net10.0` only.
-- OAuth tokens are read from the environment; automatic token refresh is not implemented.
-  Provide your own `ICredentialStore` if you need refresh.
+- Automatic refresh is implemented for OAuth providers (Google Drive, Yandex.Disk) when a refresh
+  token and client credentials are supplied. Requests retry once after HTTP 401. GitHub PATs still
+  require manual replacement.
 - The `keyId` header is present, but key rotation is not implemented yet.
 - The outbox is a JSON file with a process-local lock; two processes sharing one node are unsafe.
 

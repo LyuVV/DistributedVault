@@ -102,6 +102,16 @@ No engine changes are required. Built-in providers:
 | Local file system | `local` | files below the configured root |
 | In-memory | custom | tests and fault injection |
 
+## Authentication
+
+Cloud providers resolve their token through `ITokenProvider`. `OAuthTokenProvider` either returns
+a static token from `DV_PROVIDER_<ID>_TOKEN`, or — when `DV_PROVIDER_<ID>_REFRESH_TOKEN` is present —
+exchanges it for an access token at the OAuth endpoint (built in for `gdrive` and `yandex`,
+overridable via `RefreshTokens:Providers:<id>:TokenEndpoint`). Access tokens are cached with a
+safety margin before expiry. On HTTP 401 the cached token is invalidated and the provider request
+is retried once with a fresh token; if the refresh or retry fails, the error is surfaced to the
+caller.
+
 S3 is intentionally not implemented in phase 1.
 
 ## Known phase-1 limitations
@@ -113,6 +123,8 @@ S3 is intentionally not implemented in phase 1.
   `OrphanRetention` should be re-seeded rather than trusted for GC decisions.
 - The outbox is a JSON file guarded by a process-local lock; a multi-process single-node setup
   needs an inter-process lock (planned with the SQLite outbox in phase 2).
+- GitHub Personal Access Tokens cannot be refreshed programmatically; they must be reissued when
+  they expire.
 - GitHub stores objects through the Contents API: maximum 100 MB per object, base64 overhead in
   memory, repository API rate limits, and each write creates a commit. The API does not return
   modification times, so orphan GC skips GitHub objects rather than guessing their age.

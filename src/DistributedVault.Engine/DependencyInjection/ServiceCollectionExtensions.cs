@@ -24,6 +24,7 @@ public static class ServiceCollectionExtensions
         if (!encryptionSection.Exists())
             encryptionSection = configuration.GetSection("Vault:Encryption");
         services.Configure<EncryptionOptions>(encryptionSection);
+        services.Configure<RefreshTokenOptions>(configuration.GetSection("RefreshTokens"));
 
         return AddCore(services);
     }
@@ -35,6 +36,7 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(configure);
         services.Configure(configure);
         services.AddOptions<EncryptionOptions>();
+        services.AddOptions<RefreshTokenOptions>();
         return AddCore(services);
     }
 
@@ -52,6 +54,7 @@ public static class ServiceCollectionExtensions
         services.PostConfigure<VaultOptions>(Normalize);
 
         services.TryAddSingleton<ICredentialStore, EnvironmentCredentialStore>();
+        services.TryAddSingleton<ITokenProvider, OAuthTokenProvider>();
         services.TryAddSingleton<IProviderSettings, DefaultProviderSettings>();
         services.TryAddSingleton<ITimeProvider, SystemTimeProvider>();
         services.TryAddSingleton<IEncryptionProvider, EnvelopeEncryptionProvider>();

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -15,12 +16,12 @@ public sealed class GoogleDriveStorageProvider : IStorageProvider
     private const string Api = "https://www.googleapis.com/drive/v3";
     private const string UploadApi = "https://www.googleapis.com/upload/drive/v3";
     private readonly HttpClient _http;
-    private readonly IProviderSettings _settings;
+    private readonly ITokenProvider _tokens;
 
-    public GoogleDriveStorageProvider(HttpClient httpClient, IProviderSettings settings)
+    public GoogleDriveStorageProvider(HttpClient httpClient, ITokenProvider tokens)
     {
         _http = httpClient;
-        _settings = settings;
+        _tokens = tokens;
     }
 
     public string Id => "gdrive";
@@ -33,19 +34,31 @@ public sealed class GoogleDriveStorageProvider : IStorageProvider
         if (await FindIdAsync(name, ct) is { } existing)
             await DeleteByIdAsync(existing, ct);
 
-        using var multipart = new MultipartContent("related");
-        var metadata = new ByteArrayContent(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name })));
-        metadata.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        multipart.Add(metadata);
+        var startPosition = content.CanSeek ? content.Position : 0;
+        using var response = await SendWithRetryAsync(
+            async tokenCt =>
+            {
+                if (content.CanSeek)
+                    content.Position = startPosition;
 
-        var media = new StreamContent(content);
-        media.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        multipart.Add(media);
+                var multipart = new MultipartContent("related");
+                var metadata = new ByteArrayContent(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name })));
+                metadata.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+                multipart.Add(metadata);
 
-        using var request = CreateRequest(HttpMethod.Post, $"{UploadApi}/files?uploadType=multipart&fields=id");
-        request.Content = multipart;
-        using var response = await _http.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
+                var media = new StreamContent(new NonDisposingStream(content));
+                media.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                multipart.Add(media);
+
+                var request = await CreateRequestAsync(
+                    HttpMethod.Post, $"{UploadApi}/files?uploadType=multipart&fields=id", tokenCt);
+                request.Content = multipart;
+                return request;
+            },
+            HttpCompletionOption.ResponseContentRead,
+            ct,
+            retryOnUnauthorized: content.CanSeek);
+        await EnsureSuccessAsync(response, ct);
     }
 
     public async Task GetAsync(ObjectKey key, Stream destination, CancellationToken ct = default)
@@ -53,9 +66,12 @@ public sealed class GoogleDriveStorageProvider : IStorageProvider
         var id = await FindIdAsync(NameOf(key), ct)
                  ?? throw new FileNotFoundException("Object not found in Google Drive.", key.Value);
 
-        using var request = CreateRequest(HttpMethod.Get, $"{Api}/files/{Uri.EscapeDataString(id)}?alt=media");
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        response.EnsureSuccessStatusCode();
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(
+                HttpMethod.Get, $"{Api}/files/{Uri.EscapeDataString(id)}?alt=media", tokenCt),
+            HttpCompletionOption.ResponseHeadersRead,
+            ct);
+        await EnsureSuccessAsync(response, ct);
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         await stream.CopyToAsync(destination, ct);
     }
@@ -81,9 +97,11 @@ public sealed class GoogleDriveStorageProvider : IStorageProvider
             if (!string.IsNullOrEmpty(pageToken))
                 url += "&pageToken=" + Uri.EscapeDataString(pageToken);
 
-            using var request = CreateRequest(HttpMethod.Get, url);
-            using var response = await _http.SendAsync(request, ct);
-            response.EnsureSuccessStatusCode();
+            using var response = await SendWithRetryAsync(
+                tokenCt => CreateRequestAsync(HttpMethod.Get, url, tokenCt),
+                HttpCompletionOption.ResponseContentRead,
+                ct);
+            await EnsureSuccessAsync(response, ct);
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
 
             if (document.RootElement.TryGetProperty("files", out var files))
@@ -124,9 +142,11 @@ public sealed class GoogleDriveStorageProvider : IStorageProvider
     {
         var query = $"name = '{name}' and trashed = false";
         var url = $"{Api}/files?q={Uri.EscapeDataString(query)}&fields=files(id)&pageSize=1";
-        using var request = CreateRequest(HttpMethod.Get, url);
-        using var response = await _http.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(HttpMethod.Get, url, tokenCt),
+            HttpCompletionOption.ResponseContentRead,
+            ct);
+        await EnsureSuccessAsync(response, ct);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         if (!document.RootElement.TryGetProperty("files", out var files) || files.GetArrayLength() == 0)
             return null;
@@ -135,18 +155,61 @@ public sealed class GoogleDriveStorageProvider : IStorageProvider
 
     private async Task DeleteByIdAsync(string id, CancellationToken ct)
     {
-        using var request = CreateRequest(HttpMethod.Delete, $"{Api}/files/{Uri.EscapeDataString(id)}");
-        using var response = await _http.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
+        using var response = await SendWithRetryAsync(
+            tokenCt => CreateRequestAsync(
+                HttpMethod.Delete, $"{Api}/files/{Uri.EscapeDataString(id)}", tokenCt),
+            HttpCompletionOption.ResponseContentRead,
+            ct);
+        await EnsureSuccessAsync(response, ct);
     }
 
-    private HttpRequestMessage CreateRequest(HttpMethod method, string url)
+    private async Task<HttpResponseMessage> SendWithRetryAsync(
+        Func<CancellationToken, Task<HttpRequestMessage>> requestFactory,
+        HttpCompletionOption completionOption,
+        CancellationToken ct,
+        bool retryOnUnauthorized = true)
+    {
+        var response = await SendOnceAsync(requestFactory, completionOption, ct);
+        if (!retryOnUnauthorized || response.StatusCode != HttpStatusCode.Unauthorized)
+            return response;
+
+        response.Dispose();
+        await _tokens.InvalidateAsync(Id, ct);
+        return await SendOnceAsync(requestFactory, completionOption, ct);
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(
+        Func<CancellationToken, Task<HttpRequestMessage>> requestFactory,
+        HttpCompletionOption completionOption,
+        CancellationToken ct)
+    {
+        using var request = await requestFactory(ct);
+        return await _http.SendAsync(request, completionOption, ct);
+    }
+
+    private async Task<HttpRequestMessage> CreateRequestAsync(
+        HttpMethod method, string url, CancellationToken ct)
     {
         var request = new HttpRequestMessage(method, url);
-        var token = _settings.GetToken(Id);
+        var token = await _tokens.GetAccessTokenAsync(Id, ct);
         if (!string.IsNullOrWhiteSpace(token))
             request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
         return request;
+    }
+
+    private async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.IsSuccessStatusCode)
+            return;
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            await _tokens.InvalidateAsync(Id, ct);
+
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (body.Length > 500)
+            body = body[..500] + "...";
+        throw new HttpRequestException(
+            $"Google Drive API returned {(int)response.StatusCode} ({response.StatusCode}): {body}");
     }
 
     private static string VaultSegment(string prefix)
@@ -176,5 +239,42 @@ public sealed class GoogleDriveStorageProvider : IStorageProvider
         {
             return false;
         }
+    }
+
+    private sealed class NonDisposingStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override Task<int> ReadAsync(
+            byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.ReadAsync(buffer, offset, count, cancellationToken);
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer, cancellationToken);
+
+        public override Task CopyToAsync(
+            Stream destination, int bufferSize, CancellationToken cancellationToken) =>
+            inner.CopyToAsync(destination, bufferSize, cancellationToken);
+
+        protected override void Dispose(bool disposing)
+        {
+        }
+
+        public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }
