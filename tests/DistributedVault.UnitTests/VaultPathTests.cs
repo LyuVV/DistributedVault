@@ -9,6 +9,8 @@ public sealed class VaultPathTests
     [InlineData(@"C:\Temp\folder\file.txt")]
     [InlineData("/var/tmp/file.txt")]
     [InlineData(@"\\server\share\file.txt")]
+    [InlineData(@"//server/share/file.txt")]
+    [InlineData(@"\rooted\file.txt")]
     public void AbsolutePathsAreRejected(string path) =>
         Assert.Throws<ArgumentException>(() => VaultPath.Normalize(path));
 

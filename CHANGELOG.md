@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body.
 - Invalid OAuth token responses now surface an `InvalidDataException`.
 
+### Fixed
+- UNC and Windows root-relative vault paths are now rejected on Linux and macOS too.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

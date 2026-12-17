@@ -5,7 +5,10 @@ public static class VaultPath
     public static string Normalize(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (path.Contains(':') || Path.IsPathRooted(path))
+        var startsWithSeparator = path[0] is '/' or '\\';
+        var isUnc = path.StartsWith(@"\\", StringComparison.Ordinal) ||
+                    path.StartsWith("//", StringComparison.Ordinal);
+        if (path.Contains(':') || Path.IsPathRooted(path) || startsWithSeparator || isUnc)
             throw new ArgumentException(
                 "Vault paths must be relative logical paths (for example 'docs/note.txt'), not OS file paths.",
                 nameof(path));
